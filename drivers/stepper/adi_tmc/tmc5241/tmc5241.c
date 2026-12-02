@@ -45,10 +45,7 @@
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(tmc5241, CONFIG_STEPPER_LOG_LEVEL);
 
-/* Wake-up time from sleep (SLEEPN high to normal operation) is 2.5 ms max. Register
- * writes issued earlier are silently dropped.
- */
-#define TMC5241_WAKE_FROM_SLEEP_MAX_MS 3
+#define TMC5241_WAKE_FROM_SLEEP_MAX_MS 3 /* datasheet: 2.5 ms max */
 
 /* DT_ANY_INST_ON_BUS_STATUS_OKAY() only works for a single compatible; with
  * two compatibles here, key off the Kconfig symbols Kconfig.tmc5241 selects

@@ -47,8 +47,9 @@ int tmc5241_stepper_ctrl_stallguard_enable(const struct device *dev, bool enable
  *
  * @param dev Pointer to the parent tmc5241 device.
  * @param position Pointer to store the actual position in microsteps.
- * @retval -ENOSYS if !tmc5241_has_ramp_gen(dev), -EIO on failure,
- *         -ENOTSUP if reading while moving over UART is attempted, 0 on success
+ * @retval -ENOSYS if !tmc5241_has_ramp_gen(dev).
+ * @retval -EIO on failure.
+ * @retval 0 on success.
  */
 int tmc5241_read_actual_position(const struct device *dev, int32_t *position);
 

@@ -511,8 +511,6 @@ static DEVICE_API(stepper_ctrl, tmc5241_stepper_ctrl_api) = {
 	.stop = tmc5241_stepper_ctrl_stop,
 	.set_event_cb = tmc5241_stepper_ctrl_set_event_cb,
 	.configure_ramp = tmc5241_stepper_ctrl_configure_ramp,
-	/* -ENOSYS: N/A, chip uses ramp generator not fixed interval */
-	.set_microstep_interval = NULL,
 };
 
 #define TMC5241_STEPPER_CTRL_DEFINE(inst)                                                         \
