@@ -22,6 +22,8 @@ struct tmc5241_stepper_driver_config {
 	 */
 	const uint8_t default_toff;
 	const int8_t sg_threshold;
+	const uint32_t tcoolthrs; /* TMC2241 only; 0 = leave at reset value */
+	const uint8_t sg4_thrs;   /* TMC2241 only; 0 = leave at reset value */
 	const struct gpio_dt_spec en_gpio;
 	/* parent controller required for bus communication */
 	const struct device *controller;
@@ -33,7 +35,7 @@ struct tmc5241_stepper_driver_data {
 	uint8_t toff; /* configured TOFF value, restored on enable() */
 };
 
-void tmc5241_stepper_driver_notify_event(const struct device *dev, enum stepper_event event)
+void tmc5241_stepper_driver_trigger_cb(const struct device *dev, enum stepper_event event)
 {
 	struct tmc5241_stepper_driver_data *data = dev->data;
 
@@ -209,6 +211,29 @@ static int tmc5241_stepper_driver_init(const struct device *dev)
 		return -EIO;
 	}
 
+	/* The StallGuard2 stall output only asserts while TCOOLTHRS >= TSTEP, and
+	 * TCOOLTHRS resets to 0, which keeps it disabled.
+	 */
+	if (config->tcoolthrs != 0) {
+		err = tmc5241_write(controller, TMC5241_TCOOLTHRS, config->tcoolthrs);
+		if (err != 0) {
+			return -EIO;
+		}
+	}
+
+	/* StealthChop uses StallGuard4: a stall is flagged while SG4_RESULT <= SG4_THRS.
+	 * Bit 9 (sg_angle_offset) is kept at its reset value of 1 since this write
+	 * replaces the whole register.
+	 */
+	if (config->sg4_thrs != 0) {
+		err = tmc5241_write(controller, TMC5241_SG4_THRS,
+				    TMC5241_SG4_THRS_SG_ANGLE_OFFSET_MASK |
+					    FIELD_PREP(TMC5241_SG4_THRS_MASK, config->sg4_thrs));
+		if (err != 0) {
+			return -EIO;
+		}
+	}
+
 	err = tmc5241_stepper_driver_set_micro_step_res(dev, config->default_micro_step_res);
 	if (err != 0) {
 		return -EIO;
@@ -231,6 +256,8 @@ static DEVICE_API(stepper, tmc5241_stepper_driver_api) = {
 		.default_micro_step_res = DT_INST_PROP(inst, micro_step_res),                      \
 		.default_toff = DT_INST_PROP_OR(inst, toff, 5),                                    \
 		.sg_threshold = DT_INST_PROP(inst, stallguard2_threshold),                         \
+		.tcoolthrs = DT_INST_PROP(inst, tcoolthrs),                                        \
+		.sg4_thrs = DT_INST_PROP(inst, sg4_threshold),                                     \
 		.en_gpio = GPIO_DT_SPEC_INST_GET_OR(inst, en_gpios, {0}),                          \
 	};                                                                                         \
 	static struct tmc5241_stepper_driver_data tmc5241_stepper_driver_data_##inst;              \

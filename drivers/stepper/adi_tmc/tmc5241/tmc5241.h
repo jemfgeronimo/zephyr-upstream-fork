@@ -19,15 +19,15 @@
 /**
  * @brief Trigger the registered callback for stepper driver events.
  *
- * @param dev Pointer to the parent tmc5241 device.
+ * @param dev Pointer to the stepper-driver child device.
  * @param event The stepper event that occurred.
  */
 void tmc5241_stepper_driver_trigger_cb(const struct device *dev, enum stepper_event event);
 
 /**
- * @brief Trigger the registered callback for stepper ctrl events.
+ * @brief Trigger the registered callback for stepper ctrl events. TMC5241 only.
  *
- * @param dev Pointer to the parent tmc5241 device.
+ * @param dev Pointer to the stepper-ctrl child device.
  * @param event The stepper ctrl event that occurred.
  */
 void tmc5241_stepper_ctrl_trigger_cb(const struct device *dev, enum stepper_ctrl_event event);
@@ -47,7 +47,6 @@ int tmc5241_stepper_ctrl_stallguard_enable(const struct device *dev, bool enable
  *
  * @param dev Pointer to the parent tmc5241 device.
  * @param position Pointer to store the actual position in microsteps.
- * @retval -ENOSYS if !tmc5241_has_ramp_gen(dev).
  * @retval -EIO on failure.
  * @retval 0 on success.
  */
@@ -95,31 +94,6 @@ bool tmc5241_is_interrupt_driven(const struct device *dev);
  * @return Clock frequency in Hz
  */
 uint32_t tmc5241_get_clock_frequency(const struct device *dev);
-
-/**
- * @brief Whether this instance has the ramp generator block.
- *
- * @param dev Pointer to the parent tmc5241 device.
- * @return true for adi,tmc5241 nodes, false for adi,tmc2241 nodes.
- */
-bool tmc5241_has_ramp_gen(const struct device *dev);
-
-/**
- * @brief Fire the given event on a stepper-driver child device's own stored callback.
- *
- * @param child_dev Pointer to the stepper-driver child device.
- * @param event The stepper event that occurred.
- */
-void tmc5241_stepper_driver_notify_event(const struct device *child_dev, enum stepper_event event);
-
-/**
- * @brief Fire the given event on a stepper-ctrl child device's own stored callback.
- *
- * @param child_dev Pointer to the stepper-ctrl child device.
- * @param event The stepper ctrl event that occurred.
- */
-void tmc5241_stepper_ctrl_notify_event(const struct device *child_dev,
-				       enum stepper_ctrl_event event);
 
 /**
  * @brief Get TMC5241 Stepper Ramp Generator data from DT.

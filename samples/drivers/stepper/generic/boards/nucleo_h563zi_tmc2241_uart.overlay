@@ -95,14 +95,15 @@
 		clock-frequency = <16000000>;
 		diag0-gpios = <&gpioe 7 GPIO_ACTIVE_HIGH>;
 		en-pwm-mode;
-		/* Above the TSTEP seen at stall time (about 1750 over UART with this sample, where the
-		 * UART reads in the DIAG0 handler share the system workqueue with the STEP timing)
-		 */
-		tcoolthrs = <4000>;
-		sg4-threshold = <15>;
 
 		tmc2241_stepper_driver: stepper-driver {
 			compatible = "adi,tmc5241-stepper-driver";
+			/* Above the TSTEP seen at stall time (about 1750 over UART here, where
+			 * the UART reads in the DIAG0 handler share the system workqueue with
+			 * the STEP timing)
+			 */
+			tcoolthrs = <4000>;
+			sg4-threshold = <15>;
 			en-gpios = <&gpioa 3 GPIO_ACTIVE_LOW>; /* DRV_ENN active-low */
 			micro-step-res = <16>;
 			stallguard2-threshold = <12>;

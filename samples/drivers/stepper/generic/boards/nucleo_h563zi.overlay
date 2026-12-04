@@ -74,13 +74,13 @@
 		clock-frequency = <16000000>;
 		diag0-gpios = <&gpioe 7 GPIO_ACTIVE_HIGH>;
 		en-pwm-mode;
-		/* >= measured TSTEP (400 fCLK cycles) at this sample's speed */
-		tcoolthrs = <1000>;
-		/* 12V/0.5A: unloaded SG4_RESULT >= 58, stalled 0-6; compared as 2x */
-		sg4-threshold = <15>;
 
 		tmc2241_stepper_driver: stepper-driver {
 			compatible = "adi,tmc5241-stepper-driver";
+			/* >= measured TSTEP (400 fCLK cycles) at this sample's speed */
+			tcoolthrs = <1000>;
+			/* 12V/0.5A: unloaded SG4_RESULT >= 58, stalled 0-6; compared as 2x */
+			sg4-threshold = <15>;
 			en-gpios = <&gpioa 3 GPIO_ACTIVE_LOW>; /* DRV_ENN active-low */
 			/* 256 at the same step interval gave no usable SG4_RESULT */
 			micro-step-res = <16>;

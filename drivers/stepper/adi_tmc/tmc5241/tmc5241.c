@@ -6,8 +6,8 @@
  * Parent "bus device" for TMC5241 (adi,tmc5241) and TMC2241 (adi,tmc2241).
  *
  * One driver, two compatibles: register maps are identical outside the
- * ramp-generator block, so the split is expressed via `has_ramp_gen`
- * (compile-time, set per DT compatible) rather than a second source tree.
+ * ramp-generator block, so the chip differences are resolved at compile time
+ * from the compatible (see TMC5241_DEVICE_DEFINE()) rather than a second source tree.
  *
  * Responsibilities:
  *  - SPI/UART bus access (semaphore-protected), shared by both child devices
@@ -59,10 +59,8 @@ struct tmc5241_config {
 	const struct tmc_bus_io *bus_io;
 	uint8_t comm_type;  /* TMC_COMM_SPI or TMC_COMM_UART */
 	uint32_t gconf;     /* pre-built at compile time from DT properties */
-	uint32_t tcoolthrs; /* TMC2241 only; 0 = leave at reset value */
-	uint32_t sg4_thrs;  /* TMC2241 only; 0 = leave at reset value */
+	uint32_t diag_conf; /* pre-built DIAG_CONF routing, 0 when diag0-gpios is not given */
 	uint32_t clock_frequency;
-	bool has_ramp_gen; /* true: adi,tmc5241 (ramp gen present); false: adi,tmc2241 */
 #if TMC5241_BUS_UART
 	const struct gpio_dt_spec uart_en_gpio;
 	uint8_t uart_addr;
@@ -170,16 +168,6 @@ static inline int tmc5241_bus_check(const struct device *dev)
 	return config->bus_io->check(&config->bus, config->comm_type);
 }
 
-/* Only the TMC5241 has a ramp generator; the TMC2241 shares this driver but
- * lacks the ramp-generator registers (XACTUAL, RAMPMODE, RAMPSTAT, ...).
- */
-bool tmc5241_has_ramp_gen(const struct device *dev)
-{
-	const struct tmc5241_config *config = dev->config;
-
-	return config->has_ramp_gen;
-}
-
 uint32_t tmc5241_get_clock_frequency(const struct device *dev)
 {
 	const struct tmc5241_config *config = dev->config;
@@ -189,13 +177,8 @@ uint32_t tmc5241_get_clock_frequency(const struct device *dev)
 
 int tmc5241_read_actual_position(const struct device *dev, int32_t *position)
 {
-	const struct tmc5241_config *config = dev->config;
 	uint32_t raw_value;
 	int err;
-
-	if (!config->has_ramp_gen) {
-		return -ENOSYS;
-	}
 
 	err = tmc5241_read(dev, TMC5241_XACTUAL, &raw_value);
 	if (err != 0) {
@@ -256,45 +239,21 @@ int tmc5241_read(const struct device *dev, uint8_t reg_addr, uint32_t *reg_val)
 	return 0;
 }
 
-/* The stepper-driver child is mandatory (see BUILD_ASSERT in TMC5241_DEVICE_DEFINE). */
-void tmc5241_stepper_driver_trigger_cb(const struct device *dev, enum stepper_event event)
-{
-	const struct tmc5241_config *config = dev->config;
-
-	tmc5241_stepper_driver_notify_event(config->stepper_driver, event);
-}
-
-void tmc5241_stepper_ctrl_trigger_cb(const struct device *dev, enum stepper_ctrl_event event)
-{
-#ifdef CONFIG_STEPPER_ADI_TMC5241_STEPPER_CTRL
-	const struct tmc5241_config *config = dev->config;
-
-	if (config->motion_controller == NULL) {
-		return;
-	}
-
-	tmc5241_stepper_ctrl_notify_event(config->motion_controller, event);
-#else
-	/* No stepper-ctrl child anywhere in this build's DT (e.g. TMC2241-only
-	 * devicetree) - tmc5241_stepper_ctrl.c isn't compiled in, so its symbols
-	 * don't exist to link against. Never actually reachable in that case.
-	 */
-	ARG_UNUSED(dev);
-	ARG_UNUSED(event);
-#endif /* CONFIG_STEPPER_ADI_TMC5241_STEPPER_CTRL */
-}
-
 #ifdef CONFIG_STEPPER_ADI_TMC5241_RAMPSTAT_POLL_STALLGUARD_LOG
 
 static void log_stallguard(const struct device *dev, uint32_t drv_status)
 {
-	int32_t position;
+	const struct tmc5241_config *config = dev->config;
+	int32_t position = 0;
 	int err;
 
-	err = tmc5241_read_actual_position(dev, &position);
-	if (err != 0) {
-		LOG_ERR("%s: Failed to read XACTUAL register", dev->name);
-		return;
+	/* Only the TMC5241 (which has a stepper-ctrl child) has XACTUAL */
+	if (config->motion_controller != NULL) {
+		err = tmc5241_read_actual_position(dev, &position);
+		if (err != 0) {
+			LOG_ERR("%s: Failed to read XACTUAL register", dev->name);
+			return;
+		}
 	}
 
 	const uint8_t sg_result = FIELD_GET(TMC5XXX_DRV_STATUS_SG_RESULT_MASK, drv_status);
@@ -306,6 +265,8 @@ static void log_stallguard(const struct device *dev, uint32_t drv_status)
 
 #endif /* CONFIG_STEPPER_ADI_TMC5241_RAMPSTAT_POLL_STALLGUARD_LOG */
 
+#ifdef CONFIG_STEPPER_ADI_TMC5241_STEPPER_CTRL
+
 static int rampstat_read_clear(const struct device *dev, uint32_t *rampstat_value)
 {
 	int err;
@@ -316,6 +277,8 @@ static int rampstat_read_clear(const struct device *dev, uint32_t *rampstat_valu
 	}
 	return err;
 }
+
+#endif /* CONFIG_STEPPER_ADI_TMC5241_STEPPER_CTRL */
 
 /* Common DIAG0/poll event path. TMC5241: DRVSTATUS (stall/fault) then RAMPSTAT
  * (steps completed/end-stops/SG-stop). TMC2241: DRVSTATUS only, no RAMPSTAT.
@@ -345,15 +308,12 @@ static void rampstat_work_handler(struct k_work *work)
 		 * (SG_RESULT reads 0 without motion). The DIAG0 pin hides that because the
 		 * chip only outputs the stall signal while TCOOLTHRS >= TSTEP; apply the same
 		 * condition here, since this path (polled, no DIAG0 pin) reads the raw flag.
-		 * The TMC5241 ramp generator child writes TCOOLTHRS, so read it back.
+		 * TCOOLTHRS is written by the child devices, so read it back.
 		 */
-		uint32_t tcoolthrs = config->tcoolthrs;
+		uint32_t tcoolthrs = 0;
 		uint32_t tstep = 0;
 
-		err = 0;
-		if (config->has_ramp_gen) {
-			err = tmc5241_read(dev, TMC5241_TCOOLTHRS, &tcoolthrs);
-		}
+		err = tmc5241_read(dev, TMC5241_TCOOLTHRS, &tcoolthrs);
 		if (err == 0) {
 			err = tmc5241_read(dev, TMC5241_TSTEP, &tstep);
 		}
@@ -365,7 +325,7 @@ static void rampstat_work_handler(struct k_work *work)
 
 	if (stalled) {
 		LOG_INF("%s: Stall detected", dev->name);
-		if (config->has_ramp_gen) {
+		if (config->motion_controller != NULL) {
 			/* Protective stop, independent of the RAMPSTAT.stop_sg path below. */
 			err = tmc5241_write(dev, TMC5241_RAMPMODE, TMC5XXX_RAMPMODE_HOLD_MODE);
 			if (err != 0) {
@@ -376,15 +336,18 @@ static void rampstat_work_handler(struct k_work *work)
 			/* TMC2241 has no RAMPSTAT/SWMODE.stop_sg path - this DRVSTATUS
 			 * check is the only stall signal, so notify directly here.
 			 */
-			tmc5241_stepper_driver_trigger_cb(dev, STEPPER_EVENT_STALL_DETECTED);
+			tmc5241_stepper_driver_trigger_cb(config->stepper_driver,
+							  STEPPER_EVENT_STALL_DETECTED);
 		}
 	}
 	if (drv_status & (TMC5241_DRVSTATUS_OT_MASK | TMC5241_DRVSTATUS_OTPW_MASK |
 			  TMC5241_DRVSTATUS_S2GA_MASK | TMC5241_DRVSTATUS_S2GB_MASK)) {
-		tmc5241_stepper_driver_trigger_cb(dev, STEPPER_EVENT_FAULT_DETECTED);
+		tmc5241_stepper_driver_trigger_cb(config->stepper_driver,
+						  STEPPER_EVENT_FAULT_DETECTED);
 	}
 
-	if (config->has_ramp_gen) {
+#ifdef CONFIG_STEPPER_ADI_TMC5241_STEPPER_CTRL
+	if (config->motion_controller != NULL) {
 		uint32_t rampstat_value;
 
 		err = rampstat_read_clear(dev, &rampstat_value);
@@ -406,28 +369,24 @@ static void rampstat_work_handler(struct k_work *work)
 			case TMC5XXX_STOP_LEFT_EVENT:
 				LOG_DBG("RAMPSTAT %s:Left end-stop detected", dev->name);
 				tmc5241_stepper_ctrl_trigger_cb(
-					dev, STEPPER_CTRL_EVENT_LEFT_END_STOP_DETECTED);
+					config->motion_controller,
+					STEPPER_CTRL_EVENT_LEFT_END_STOP_DETECTED);
 				break;
 			case TMC5XXX_STOP_RIGHT_EVENT:
 				LOG_DBG("RAMPSTAT %s:Right end-stop detected", dev->name);
 				tmc5241_stepper_ctrl_trigger_cb(
-					dev, STEPPER_CTRL_EVENT_RIGHT_END_STOP_DETECTED);
+					config->motion_controller,
+					STEPPER_CTRL_EVENT_RIGHT_END_STOP_DETECTED);
 				break;
 			case TMC5XXX_POS_REACHED_EVENT:
 			case TMC5XXX_POS_REACHED:
 			case TMC5XXX_POS_REACHED_AND_EVENT:
 				LOG_DBG("RAMPSTAT %s:Position reached", dev->name);
-				tmc5241_stepper_ctrl_trigger_cb(dev,
+				tmc5241_stepper_ctrl_trigger_cb(config->motion_controller,
 								STEPPER_CTRL_EVENT_STEPS_COMPLETED);
 				break;
 			case TMC5XXX_STOP_SG_EVENT:
 				LOG_DBG("RAMPSTAT %s:Stall detected", dev->name);
-#ifdef CONFIG_STEPPER_ADI_TMC5241_STEPPER_CTRL
-				/* has_ramp_gen is only ever true when a stepper-ctrl child
-				 * exists somewhere in this build's DT, so this is dead
-				 * code (never reached) whenever the Kconfig is off - see
-				 * tmc5241_stepper_ctrl_trigger_cb() for the same pattern.
-				 */
 				tmc5241_stepper_ctrl_stallguard_enable(config->motion_controller,
 								       false);
 				/* Reading RAMP_STAT released the chip's stall stop, which
@@ -438,8 +397,7 @@ static void rampstat_work_handler(struct k_work *work)
 				if (err != 0) {
 					LOG_ERR("%s: Failed to stop motor", dev->name);
 				}
-#endif /* CONFIG_STEPPER_ADI_TMC5241_STEPPER_CTRL */
-				tmc5241_stepper_driver_trigger_cb(dev,
+				tmc5241_stepper_driver_trigger_cb(config->stepper_driver,
 								  STEPPER_EVENT_STALL_DETECTED);
 				break;
 			default:
@@ -450,6 +408,7 @@ static void rampstat_work_handler(struct k_work *work)
 			return;
 		}
 	}
+#endif /* CONFIG_STEPPER_ADI_TMC5241_STEPPER_CTRL */
 
 	/* With a DIAG0 pin the next event arrives by interrupt, otherwise keep polling */
 	if (!tmc5241_is_interrupt_driven(dev)) {
@@ -537,23 +496,14 @@ static int tmc5241_init(const struct device *dev)
 		 * this, DIAG_CONF stays at its reset default (all disabled) and DIAG0
 		 * never asserts even though the GPIO/interrupt side is fully configured.
 		 */
-		uint32_t diag_conf = TMC5241_DIAG_CONF_DIAG0_STALL_MASK |
-				     TMC5241_DIAG_CONF_DIAG0_OTPW_MASK |
-				     TMC5241_DIAG_CONF_DIAG0_ERROR_MASK;
-
-		if (config->has_ramp_gen) {
-			diag_conf |= TMC5241_DIAG_CONF_DIAG0_EV_POS_REACHED_MASK |
-				     TMC5241_DIAG_CONF_DIAG0_EV_STOP_SG_MASK |
-				     TMC5241_DIAG_CONF_DIAG0_EV_STOP_REF_MASK;
-		}
-
-		err = tmc5241_write(dev, TMC5241_DIAG_CONF, diag_conf);
+		err = tmc5241_write(dev, TMC5241_DIAG_CONF, config->diag_conf);
 		if (err != 0) {
 			return -EIO;
 		}
 	}
 
-	if (config->has_ramp_gen) {
+#ifdef CONFIG_STEPPER_ADI_TMC5241_STEPPER_CTRL
+	if (config->motion_controller != NULL) {
 		/* event_pos_reached is set after reset. Clear the pending events whether or
 		 * not DIAG0 is wired, or a polled setup reports a move that never happened.
 		 */
@@ -564,55 +514,12 @@ static int tmc5241_init(const struct device *dev)
 			return -EIO;
 		}
 	}
+#endif /* CONFIG_STEPPER_ADI_TMC5241_STEPPER_CTRL */
 
-	/* TMC2241 additionally gates DIAG0 via GCONF bits 5-7, the legacy routing
-	 * bits kept alongside the newer DIAG_CONF register; set both since the
-	 * datasheet doesn't state which takes precedence.
-	 */
-	uint32_t gconf_value = config->gconf;
-
-	if (config->diag0_gpio.port != NULL) {
-		/* DIAG0 defaults to open-drain/active-low; drive it push-pull/active-high
-		 * instead so it matches the GPIO_ACTIVE_HIGH polarity used in DT examples
-		 * and doesn't depend on an external pull-up.
-		 */
-		gconf_value |= TMC5241_GCONF_DIAG0_PUSHPULL_MASK;
-
-		if (!config->has_ramp_gen) {
-			gconf_value |= TMC2241_GCONF_DIAG0_STALL_MASK |
-				       TMC2241_GCONF_DIAG0_OTPW_MASK |
-				       TMC2241_GCONF_DIAG0_ERROR_MASK;
-		}
-	}
-
-	LOG_DBG("GCONF: %d", gconf_value);
-	err = tmc5241_write(dev, TMC5XXX_GCONF, gconf_value);
+	LOG_DBG("GCONF: %d", config->gconf);
+	err = tmc5241_write(dev, TMC5XXX_GCONF, config->gconf);
 	if (err != 0) {
 		return -EIO;
-	}
-
-	/* TMC2241 (no ramp generator, so no stepper-ctrl child to write it):
-	 * the StallGuard2 stall output only asserts while TCOOLTHRS >= TSTEP,
-	 * and TCOOLTHRS resets to 0, which keeps it disabled.
-	 */
-	if (!config->has_ramp_gen && config->tcoolthrs != 0) {
-		err = tmc5241_write(dev, TMC5241_TCOOLTHRS, config->tcoolthrs);
-		if (err != 0) {
-			return -EIO;
-		}
-	}
-
-	/* TMC2241 in StealthChop uses StallGuard4: a stall is flagged while
-	 * SG4_RESULT <= SG4_THRS. Bit 9 (sg_angle_offset) is kept at its reset
-	 * value of 1 since this write replaces the whole register.
-	 */
-	if (!config->has_ramp_gen && config->sg4_thrs != 0) {
-		err = tmc5241_write(dev, TMC5241_SG4_THRS,
-				    TMC5241_SG4_THRS_SG_ANGLE_OFFSET_MASK |
-					    FIELD_PREP(TMC5241_SG4_THRS_MASK, config->sg4_thrs));
-		if (err != 0) {
-			return -EIO;
-		}
 	}
 
 	/* Read and write GSTAT register to clear any SPI Datagram errors. */
@@ -642,12 +549,40 @@ static int tmc5241_init(const struct device *dev)
 
 /* Shared GCONF assembly. `multistep_filt` only exists in the TMC2241 binding -
  * DT_PROP_OR() yields 0 for TMC5241 nodes, correct since the bit is reserved there.
+ *
+ * With a DIAG0 pin, DIAG0 is driven push-pull/active-high instead of the open-drain/
+ * active-low default, so it matches the GPIO_ACTIVE_HIGH polarity used in DT and doesn't
+ * depend on an external pull-up. The TMC2241 additionally gates DIAG0 via GCONF bits 5-7,
+ * the legacy routing bits kept alongside the newer DIAG_CONF register; set both since the
+ * datasheet doesn't state which takes precedence.
  */
-#define TMC5241_GCONF_INIT(node_id)                                                                \
+#define TMC5241_GCONF_DIAG0(node_id, ramp_gen)                                                     \
+	COND_CODE_1(DT_NODE_HAS_PROP(node_id, diag0_gpios),                                        \
+		    (TMC5241_GCONF_DIAG0_PUSHPULL_MASK |                                           \
+		     COND_CODE_1(ramp_gen, (0),                                                    \
+				 (TMC2241_GCONF_DIAG0_STALL_MASK |                                 \
+				  TMC2241_GCONF_DIAG0_OTPW_MASK |                                  \
+				  TMC2241_GCONF_DIAG0_ERROR_MASK))),                               \
+		    (0))
+
+#define TMC5241_GCONF_INIT(node_id, ramp_gen)                                                      \
 	((DT_PROP(node_id, en_pwm_mode) ? TMC5241_GCONF_EN_PWM_MODE_MASK : 0) |                    \
 	 (DT_PROP(node_id, shaft) ? TMC5241_GCONF_SHAFT_MASK : 0) |                                \
 	 (DT_PROP_OR(node_id, fast_standstill, 0) ? TMC5241_GCONF_FAST_STANDSTILL_MASK : 0) |      \
-	 (DT_PROP_OR(node_id, multistep_filt, 0) ? TMC2241_GCONF_MULTISTEP_FILT_MASK : 0))
+	 (DT_PROP_OR(node_id, multistep_filt, 0) ? TMC2241_GCONF_MULTISTEP_FILT_MASK : 0) |        \
+	 TMC5241_GCONF_DIAG0(node_id, ramp_gen))
+
+/* DIAG0 routing: stall/fault on both chips, plus the RAMPSTAT events on the TMC5241 only */
+#define TMC5241_DIAG_CONF_INIT(node_id, ramp_gen)                                                  \
+	COND_CODE_1(DT_NODE_HAS_PROP(node_id, diag0_gpios),                                        \
+		    (TMC5241_DIAG_CONF_DIAG0_STALL_MASK | TMC5241_DIAG_CONF_DIAG0_OTPW_MASK |      \
+		     TMC5241_DIAG_CONF_DIAG0_ERROR_MASK |                                          \
+		     COND_CODE_1(ramp_gen,                                                         \
+				 (TMC5241_DIAG_CONF_DIAG0_EV_POS_REACHED_MASK |                    \
+				  TMC5241_DIAG_CONF_DIAG0_EV_STOP_SG_MASK |                        \
+				  TMC5241_DIAG_CONF_DIAG0_EV_STOP_REF_MASK),                       \
+				 (0))),                                                            \
+		    (0))
 
 /* Initializes a struct tmc5241_config for an instance on a SPI bus. */
 #define TMC5241_CONFIG_SPI(node_id)                                                                \
@@ -669,8 +604,8 @@ static int tmc5241_init(const struct device *dev)
 	COND_CODE_1(DT_NODE_HAS_COMPAT(node_id, compat), (node_id), ())
 
 /* `ramp_gen` (literal true/false from the two DT_FOREACH_STATUS_OKAY_VARGS()
- * calls below) lets one source tree serve both compatibles - TMC2241 nodes
- * simply never get a stepper-ctrl child in DT.
+ * calls below) lets one source tree serve both compatibles; it only selects
+ * compile-time constants, the TMC2241 nodes never get a stepper-ctrl child in DT.
  */
 #define TMC5241_DEVICE_DEFINE(node_id, ramp_gen)                                                  \
 	BUILD_ASSERT((DT_PROP(node_id, clock_frequency) > 0),                                     \
@@ -684,11 +619,9 @@ static int tmc5241_init(const struct device *dev)
 	static const struct tmc5241_config tmc5241_config_##node_id = {                          \
 		COND_CODE_1(DT_ON_BUS(node_id, spi), (TMC5241_CONFIG_SPI(node_id)),               \
 			    (TMC5241_CONFIG_UART(node_id))),                                      \
-		.gconf = TMC5241_GCONF_INIT(node_id),                                             \
-		.tcoolthrs = COND_CODE_1(ramp_gen, (0), (DT_PROP(node_id, tcoolthrs))),           \
-		.sg4_thrs = COND_CODE_1(ramp_gen, (0), (DT_PROP(node_id, sg4_threshold))),        \
+		.gconf = TMC5241_GCONF_INIT(node_id, ramp_gen),                                   \
+		.diag_conf = TMC5241_DIAG_CONF_INIT(node_id, ramp_gen),                           \
 		.clock_frequency = DT_PROP(node_id, clock_frequency),                             \
-		.has_ramp_gen = ramp_gen,                                                         \
 		.diag0_gpio = GPIO_DT_SPEC_GET_OR(node_id, diag0_gpios, {0}),                     \
 		.motion_controller = COND_CODE_1(                                                 \
 			ramp_gen,                                                                 \

@@ -33,7 +33,7 @@ struct tmc5241_stepper_ctrl_data {
 	void *user_data;
 };
 
-void tmc5241_stepper_ctrl_notify_event(const struct device *dev, enum stepper_ctrl_event event)
+void tmc5241_stepper_ctrl_trigger_cb(const struct device *dev, enum stepper_ctrl_event event)
 {
 	struct tmc5241_stepper_ctrl_data *data = dev->data;
 
