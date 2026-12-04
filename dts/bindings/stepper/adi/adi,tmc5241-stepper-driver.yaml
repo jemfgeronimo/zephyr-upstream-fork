@@ -11,6 +11,7 @@ compatible: "adi,tmc5241-stepper-driver"
 
 include:
   - name: stepper-driver.yaml
+  - name: step-dir-timing.yaml
   - name: adi,trinamic-stallguard.yaml
     property-allowlist:
       - stallguard2-threshold

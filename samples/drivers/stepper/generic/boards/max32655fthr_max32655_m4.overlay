@@ -61,6 +61,7 @@
 
 		tmc2241_stepper_driver: stepper-driver {
 			compatible = "adi,tmc5241-stepper-driver";
+			step-width-ns = <1000>; /* STEP high/low time min is tCLK + 20 ns */
 			/* feather pin 17, DRV_ENN active-low */
 			en-gpios = <&gpio0 24 GPIO_ACTIVE_LOW>;
 			micro-step-res = <256>;

@@ -98,6 +98,7 @@
 
 		tmc2241_stepper_driver: stepper-driver {
 			compatible = "adi,tmc5241-stepper-driver";
+			step-width-ns = <1000>; /* STEP high/low time min is tCLK + 20 ns */
 			/* Above the TSTEP seen at stall time (about 1750 over UART here, where
 			 * the UART reads in the DIAG0 handler share the system workqueue with
 			 * the STEP timing)

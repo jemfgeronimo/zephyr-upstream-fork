@@ -6,6 +6,7 @@
 
 #include <zephyr/drivers/stepper/stepper.h>
 #include <zephyr/drivers/gpio.h>
+#include <step_dir_stepper_common.h>
 #include "tmc5241.h"
 #include "tmc5241_reg.h"
 #include <adi_tmc5xxx_common.h>
@@ -16,6 +17,10 @@ LOG_MODULE_DECLARE(tmc5241, CONFIG_STEPPER_LOG_LEVEL);
 #define DT_DRV_COMPAT adi_tmc5241_stepper_driver
 
 struct tmc5241_stepper_driver_config {
+	/* Must be first: step/dir motion controllers read the step timing from it, and the
+	 * enable pin lives here.
+	 */
+	struct step_dir_stepper_common_config common;
 	const uint16_t default_micro_step_res;
 	/* SRS req: CHOPCONF.TOFF must be a DT property (default 5), not hardcoded -
 	 * see tmc5241_stepper_driver_enable() for why this differs from tmc51xx.
@@ -24,10 +29,11 @@ struct tmc5241_stepper_driver_config {
 	const int8_t sg_threshold;
 	const uint32_t tcoolthrs; /* TMC2241 only; 0 = leave at reset value */
 	const uint8_t sg4_thrs;   /* TMC2241 only; 0 = leave at reset value */
-	const struct gpio_dt_spec en_gpio;
 	/* parent controller required for bus communication */
 	const struct device *controller;
 };
+
+STEP_DIR_STEPPER_STRUCT_CHECK(struct tmc5241_stepper_driver_config);
 
 struct tmc5241_stepper_driver_data {
 	stepper_event_cb_t callback;
@@ -67,12 +73,12 @@ static int tmc5241_stepper_driver_enable(const struct device *dev)
 
 	LOG_DBG("Enabling Stepper Driver %s", dev->name);
 
-	if (config->en_gpio.port != NULL) {
+	if (config->common.en_pin.port != NULL) {
 		/* Assert enable line first so the driver can energize even if SPI config
 		 * later fails (e.g., bus wiring issues). The register write still runs so
 		 * we get useful errors in logs.
 		 */
-		err = gpio_pin_set_dt(&config->en_gpio, 1);
+		err = gpio_pin_set_dt(&config->common.en_pin, 1);
 		if (err < 0) {
 			LOG_ERR("Failed to assert enable GPIO (%d)", err);
 			return err;
@@ -107,8 +113,8 @@ static int tmc5241_stepper_driver_disable(const struct device *dev)
 	uint32_t reg_value;
 	int err;
 
-	if (config->en_gpio.port != NULL) {
-		err = gpio_pin_set_dt(&config->en_gpio, 0);
+	if (config->common.en_pin.port != NULL) {
+		err = gpio_pin_set_dt(&config->common.en_pin, 0);
 		if (err < 0) {
 			LOG_ERR("Failed to deassert enable GPIO (%d)", err);
 			return err;
@@ -185,13 +191,13 @@ static int tmc5241_stepper_driver_init(const struct device *dev)
 
 	data->toff = config->default_toff;
 
-	if (config->en_gpio.port != NULL) {
-		if (!gpio_is_ready_dt(&config->en_gpio)) {
+	if (config->common.en_pin.port != NULL) {
+		if (!gpio_is_ready_dt(&config->common.en_pin)) {
 			LOG_ERR("Enable GPIO not ready");
 			return -ENODEV;
 		}
 
-		err = gpio_pin_configure_dt(&config->en_gpio, GPIO_OUTPUT_INACTIVE);
+		err = gpio_pin_configure_dt(&config->common.en_pin, GPIO_OUTPUT_INACTIVE);
 		if (err < 0) {
 			LOG_ERR("Failed to configure enable GPIO (%d)", err);
 			return err;
@@ -258,7 +264,11 @@ static DEVICE_API(stepper, tmc5241_stepper_driver_api) = {
 		.sg_threshold = DT_INST_PROP(inst, stallguard2_threshold),                         \
 		.tcoolthrs = DT_INST_PROP(inst, tcoolthrs),                                        \
 		.sg4_thrs = DT_INST_PROP(inst, sg4_threshold),                                     \
-		.en_gpio = GPIO_DT_SPEC_INST_GET_OR(inst, en_gpios, {0}),                          \
+		.common = {                                                                        \
+			.en_pin = GPIO_DT_SPEC_INST_GET_OR(inst, en_gpios, {0}),                   \
+			.step_width_ns = DT_INST_PROP_OR(inst, step_width_ns, 0),                  \
+			.dual_edge = DT_INST_PROP_OR(inst, dual_edge_step, false),                 \
+		},                                                                                 \
 	};                                                                                         \
 	static struct tmc5241_stepper_driver_data tmc5241_stepper_driver_data_##inst;              \
 	DEVICE_DT_INST_DEFINE(inst, tmc5241_stepper_driver_init, NULL,                             \

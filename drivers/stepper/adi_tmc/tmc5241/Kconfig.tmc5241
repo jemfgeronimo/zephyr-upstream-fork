@@ -20,6 +20,7 @@ config STEPPER_ADI_TMC5241_STEPPER_DRIVER
 	bool "Activate trinamic tmc5241/tmc2241 stepper driver"
 	default y
 	depends on DT_HAS_ADI_TMC5241_STEPPER_DRIVER_ENABLED
+	select STEP_DIR_STEPPER
 	help
 	  Enable the stepper.h child device (TMC5241 and TMC2241).
 
