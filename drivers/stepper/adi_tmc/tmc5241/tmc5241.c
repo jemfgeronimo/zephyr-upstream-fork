@@ -24,11 +24,6 @@
  * to the DIAG0 pin; without it DIAG0 never asserts.
  */
 
-/* No DT_DRV_COMPAT: that macro only supports one compatible per file, but this
- * file handles two (adi,tmc5241 and adi,tmc2241) - node-id macros are used
- * instead (see the instantiation block at the bottom of this file).
- */
-
 #include <stdlib.h>
 
 #include <zephyr/drivers/stepper/stepper.h>
@@ -54,10 +49,15 @@ LOG_MODULE_REGISTER(tmc5241, CONFIG_STEPPER_LOG_LEVEL);
 #define TMC5241_BUS_SPI  IS_ENABLED(CONFIG_STEPPER_ADI_TMC_SPI)
 #define TMC5241_BUS_UART IS_ENABLED(CONFIG_STEPPER_ADI_TMC_UART)
 
+enum tmc5241_comm {
+	TMC5241_COMM_SPI,
+	TMC5241_COMM_UART,
+};
+
 struct tmc5241_config {
 	union tmc_bus bus;
 	const struct tmc_bus_io *bus_io;
-	uint8_t comm_type;  /* TMC_COMM_SPI or TMC_COMM_UART */
+	enum tmc5241_comm comm;
 	uint32_t gconf;     /* pre-built at compile time from DT properties */
 	uint32_t diag_conf; /* pre-built DIAG_CONF routing, 0 when diag0-gpios is not given */
 	uint32_t clock_frequency;
@@ -65,9 +65,6 @@ struct tmc5241_config {
 	const struct gpio_dt_spec uart_en_gpio;
 	uint8_t uart_addr;
 #endif
-	/* DIAG0 is a dedicated pin on both buses; when wired, events are
-	 * interrupt-driven instead of polled.
-	 */
 	struct gpio_dt_spec diag0_gpio;
 	/* NULL if no ctrl child (always NULL for TMC2241) */
 	const struct device *motion_controller;
@@ -139,19 +136,8 @@ static int tmc5241_reg_write_uart(const struct device *dev, uint8_t reg_addr, ui
 static int tmc5241_reg_read_uart(const struct device *dev, uint8_t reg_addr, uint32_t *reg_val)
 {
 	const struct tmc5241_config *config = dev->config;
-	struct uart_config uart_cfg;
-	int err;
 
-	err = tmc_uart_read_register(config->bus.uart, config->uart_addr, reg_addr, reg_val);
-
-	/* The chip keeps driving the line for 4 bit times after its reply, so the next
-	 * request must not start before that or its first byte is corrupted.
-	 */
-	if (uart_config_get(config->bus.uart, &uart_cfg) == 0 && uart_cfg.baudrate != 0) {
-		k_busy_wait(DIV_ROUND_UP(8U * USEC_PER_SEC, uart_cfg.baudrate));
-	}
-
-	return err;
+	return tmc_uart_read_register(config->bus.uart, config->uart_addr, reg_addr, reg_val);
 }
 
 const struct tmc_bus_io tmc5241_uart_bus_io = {
@@ -165,7 +151,7 @@ static inline int tmc5241_bus_check(const struct device *dev)
 {
 	const struct tmc5241_config *config = dev->config;
 
-	return config->bus_io->check(&config->bus, config->comm_type);
+	return config->bus_io->check(&config->bus, config->comm);
 }
 
 uint32_t tmc5241_get_clock_frequency(const struct device *dev)
@@ -447,7 +433,7 @@ static int tmc5241_init(const struct device *dev)
 
 #if TMC5241_BUS_UART
 	/* Select the UART interface through UART_EN if the pin is under our control */
-	if (config->comm_type == TMC_COMM_UART && config->uart_en_gpio.port) {
+	if (config->comm == TMC5241_COMM_UART && config->uart_en_gpio.port) {
 		if (!gpio_is_ready_dt(&config->uart_en_gpio)) {
 			LOG_ERR_DEVICE_NOT_READY(config->uart_en_gpio.port);
 			return -ENODEV;
@@ -586,14 +572,14 @@ static int tmc5241_init(const struct device *dev)
 
 /* Initializes a struct tmc5241_config for an instance on a SPI bus. */
 #define TMC5241_CONFIG_SPI(node_id)                                                                \
-	.comm_type = TMC_COMM_SPI,                                                                 \
+	.comm = TMC5241_COMM_SPI,                                                                 \
 	.bus.spi = SPI_DT_SPEC_GET(node_id,                                                        \
 				   SPI_OP_MODE_CONTROLLER | SPI_WORD_SET(8) | SPI_TRANSFER_MSB),   \
 	.bus_io = &tmc5241_spi_bus_io
 
 /* Initializes a struct tmc5241_config for an instance on a UART bus. */
 #define TMC5241_CONFIG_UART(node_id)                                                               \
-	.comm_type = TMC_COMM_UART, .bus.uart = DEVICE_DT_GET(DT_BUS(node_id)),                    \
+	.comm = TMC5241_COMM_UART, .bus.uart = DEVICE_DT_GET(DT_BUS(node_id)),                    \
 	.bus_io = &tmc5241_uart_bus_io, .uart_addr = DT_PROP_OR(node_id, uart_device_addr, 1U),    \
 	.uart_en_gpio = GPIO_DT_SPEC_GET_OR(node_id, uart_en_gpios, {0})
 

@@ -2,8 +2,6 @@
  * SPDX-FileCopyrightText: Copyright (c) 2026 Analog Devices, Inc.
  *
  * SPDX-License-Identifier: Apache-2.0
- *
- * Internal API shared by tmc5241.c, tmc5241_stepper_driver.c and tmc5241_stepper_ctrl.c.
  */
 
 #ifndef ZEPHYR_DRIVERS_STEPPER_ADI_TMC_TMC5241_TMC5241_H_
@@ -37,8 +35,9 @@ void tmc5241_stepper_ctrl_trigger_cb(const struct device *dev, enum stepper_ctrl
  *
  * @param dev Pointer to the stepper-ctrl device (not the parent).
  * @param enable true to enable, false to disable.
- * @retval -EIO on failure, -EAGAIN if |VACTUAL| is below the configured
- *         threshold velocity, 0 on success.
+ * @retval -EIO on failure.
+ * @retval -EAGAIN if |VACTUAL| is below the configured threshold velocity.
+ * @retval 0 on success.
  */
 int tmc5241_stepper_ctrl_stallguard_enable(const struct device *dev, bool enable);
 
